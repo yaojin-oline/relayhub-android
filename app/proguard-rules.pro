@@ -1,0 +1,4 @@
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod
+-keep class com.relayhub.android.data.model.** { *; }
+-dontwarn okhttp3.**
+-dontwarn retrofit2.**
