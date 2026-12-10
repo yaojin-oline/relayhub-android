@@ -210,7 +210,7 @@ private fun NetworkSettingsTab(
                 FilterChip(
                     selected = mode == EngineMode.EMBEDDED,
                     onClick = { mode = EngineMode.EMBEDDED },
-                    label = { Text("本机内嵌 Go 核心") }
+                    label = { Text("进程内 Go 直连（零端口）") }
                 )
                 FilterChip(
                     selected = mode == EngineMode.REMOTE,

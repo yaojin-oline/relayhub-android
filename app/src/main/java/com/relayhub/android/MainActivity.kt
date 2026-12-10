@@ -1,14 +1,10 @@
 package com.relayhub.android
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -26,7 +22,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.relayhub.android.ui.components.EngineStatusBanner
@@ -38,21 +33,9 @@ import com.relayhub.android.ui.theme.RelayHubTheme
 import com.relayhub.android.ui.viewmodel.MainViewModel
 
 class MainActivity : ComponentActivity() {
-
-    private val notificationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { /* Foreground service notification permission result */ }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
-        }
         setContent {
             val vm: MainViewModel = viewModel()
             RelayHubRoot(vm)
@@ -198,19 +181,7 @@ private fun RelayHubRoot(vm: MainViewModel) {
 
                             BottomTab.MODELS -> ModelsScreen(
                                 plaza = state.modelPlaza,
-                                query = state.modelQuery,
-                                selectedTag = state.modelTag,
-                                sort = state.modelSort,
-                                pricedOnly = state.modelPricedOnly,
-                                loading = state.loading,
-                                onUpdateFilters = { q, tag, sort, priced ->
-                                    vm.updateModelFilters(
-                                        query = q,
-                                        tag = tag,
-                                        sort = sort,
-                                        pricedOnly = priced
-                                    )
-                                }
+                                loading = state.loading
                             )
 
                             BottomTab.LOGS -> LogsScreen(
@@ -223,7 +194,7 @@ private fun RelayHubRoot(vm: MainViewModel) {
                                 onFilterChange = { siteId, model ->
                                     vm.updateLogFilters(siteId = siteId, model = model)
                                 },
-                                onPageChange = { page -> vm.loadLogs(page) }
+                                onPageChange = { page -> vm.loadLogs(page, force = true) }
                             )
 
                             BottomTab.ANALYSIS -> AnalysisScreen(
@@ -259,7 +230,6 @@ private fun RelayHubRoot(vm: MainViewModel) {
                     }
                 }
 
-                // Busy progress pill
                 state.busyAction?.let { label ->
                     Surface(
                         modifier = Modifier

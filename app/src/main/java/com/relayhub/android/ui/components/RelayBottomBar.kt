@@ -1,6 +1,5 @@
 package com.relayhub.android.ui.components
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -9,7 +8,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -20,8 +18,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.relayhub.android.ui.navigation.BottomTab
 
+private val PillIndicatorShape = RoundedCornerShape(14.dp)
+
 /**
- * 原生 6 项底部导航栏：完整承载原侧边栏的 6 个一级模块，并在「账号」项展示站点数量角标。
+ * 零延迟原生 6 项底部导航栏（移除动画帧开销，点击瞬切）。
  */
 @Composable
 fun RelayBottomBar(
@@ -31,8 +31,7 @@ fun RelayBottomBar(
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
-        shadowElevation = 8.dp
+        tonalElevation = 1.dp
     ) {
         Column {
             HorizontalDivider(
@@ -43,28 +42,24 @@ fun RelayBottomBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .height(64.dp)
+                    .height(62.dp)
                     .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 BottomTab.entries.forEach { tab ->
                     val selected = tab == currentTab
-                    val tint by animateColorAsState(
-                        targetValue = if (selected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        label = "navTint"
-                    )
+                    val tint = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
                     val interaction = remember { MutableInteractionSource() }
 
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(12.dp))
                             .clickable(
                                 interactionSource = interaction,
                                 indication = null
@@ -76,7 +71,7 @@ fun RelayBottomBar(
                             modifier = Modifier
                                 .height(28.dp)
                                 .widthIn(min = 44.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(PillIndicatorShape)
                                 .background(
                                     if (selected) {
                                         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
@@ -113,7 +108,7 @@ fun RelayBottomBar(
                                 }
                             }
                         }
-                        Spacer(modifier = Modifier.height(3.dp))
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = tab.shortLabel,
                             color = tint,

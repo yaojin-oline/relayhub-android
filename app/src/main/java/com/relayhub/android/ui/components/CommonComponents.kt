@@ -1,17 +1,18 @@
 package com.relayhub.android.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -19,11 +20,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.relayhub.android.data.local.EngineMode
 import com.relayhub.android.data.remote.ApiClient
+import com.relayhub.android.service.CoreEngineManager
 import com.relayhub.android.service.EngineStatus
 import com.relayhub.android.ui.theme.SemanticDanger
 import com.relayhub.android.ui.theme.SemanticOk
 import com.relayhub.android.ui.theme.SemanticWarn
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -62,6 +68,9 @@ fun formatIsoShort(iso: String): String {
     return iso.replace("T", " ").take(16)
 }
 
+private val CardShape = RoundedCornerShape(14.dp)
+private val PillShape = RoundedCornerShape(999.dp)
+
 @Composable
 fun SectionCard(
     modifier: Modifier = Modifier,
@@ -71,15 +80,10 @@ fun SectionCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .border(
-                width = 0.75.dp,
-                color = MaterialTheme.colorScheme.outline,
-                shape = RoundedCornerShape(16.dp)
-            ),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface
+        modifier = modifier.fillMaxWidth(),
+        shape = CardShape,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             if (title != null || trailing != null) {
@@ -123,14 +127,10 @@ fun KpiCard(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier
-            .border(
-                width = 0.75.dp,
-                color = MaterialTheme.colorScheme.outline,
-                shape = RoundedCornerShape(14.dp)
-            ),
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface
+        modifier = modifier,
+        shape = CardShape,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Text(
@@ -167,32 +167,57 @@ fun StatusPill(
     text: String,
     color: Color
 ) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(color.copy(alpha = 0.14f))
-            .border(0.5.dp, color.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
-            .padding(horizontal = 8.dp, vertical = 2.dp),
-        contentAlignment = Alignment.Center
+    Surface(
+        shape = PillShape,
+        color = color.copy(alpha = 0.14f),
+        border = BorderStroke(0.5.dp, color.copy(alpha = 0.35f))
     ) {
         Text(
             text = text,
             color = color,
             fontSize = 11.sp,
             fontWeight = FontWeight.Medium,
-            maxLines = 1
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
         )
     }
 }
 
+/**
+ * 高性能站点头像：本地直连模式下直接从 JNI 内存 LRU 缓存加载字节，零 HTTP 请求。
+ */
 @Composable
 fun SiteAvatar(
     name: String,
     avatarPath: String,
-    size: Dp = 36.dp
+    size: Dp = 36.dp,
+    siteId: Long = 0L
 ) {
-    val resolved = ApiClient.resolveAvatarUrl(avatarPath)
-    val initial = name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "R"
+    val context = LocalContext.current
+    val initial = remember(name) { name.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "R" }
+    val inferredSiteId = remember(siteId, avatarPath) {
+        if (siteId > 0L) siteId
+        else Regex("/api/avatar/(\\d+)").find(avatarPath)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+    }
+
+    var jniBytes by remember(inferredSiteId) { mutableStateOf<ByteArray?>(null) }
+    LaunchedEffect(inferredSiteId) {
+        if (inferredSiteId > 0L && CoreEngineManager.currentMode() == EngineMode.EMBEDDED) {
+            jniBytes = withContext(Dispatchers.IO) {
+                CoreEngineManager.getAvatarBytesCached(inferredSiteId)
+            }
+        }
+    }
+
+    val modelData: Any? = remember(jniBytes, avatarPath) {
+        when {
+            jniBytes != null -> jniBytes
+            CoreEngineManager.currentMode() == EngineMode.REMOTE && avatarPath.isNotBlank() ->
+                ApiClient.resolveAvatarUrl(avatarPath)
+            avatarPath.startsWith("http://") || avatarPath.startsWith("https://") -> avatarPath
+            else -> null
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -207,9 +232,16 @@ fun SiteAvatar(
             fontWeight = FontWeight.Bold,
             fontSize = (size.value * 0.42f).sp
         )
-        if (resolved.isNotBlank()) {
+        if (modelData != null) {
+            val request = remember(modelData, size) {
+                ImageRequest.Builder(context)
+                    .data(modelData)
+                    .size(96)
+                    .crossfade(false)
+                    .build()
+            }
             AsyncImage(
-                model = resolved,
+                model = request,
                 contentDescription = name,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -225,14 +257,14 @@ fun EngineStatusBanner(
     onOpenSettings: () -> Unit
 ) {
     if (status.ready) return
-    val tone = if (status.running) SemanticWarn else SemanticDanger
+    val tone = SemanticDanger
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .border(0.75.dp, tone.copy(alpha = 0.4f), RoundedCornerShape(12.dp)),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         shape = RoundedCornerShape(12.dp),
-        color = tone.copy(alpha = 0.12f)
+        color = tone.copy(alpha = 0.12f),
+        border = BorderStroke(0.75.dp, tone.copy(alpha = 0.4f))
     ) {
         Row(
             modifier = Modifier.padding(12.dp),
@@ -241,7 +273,7 @@ fun EngineStatusBanner(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (status.running) "核心引擎启动中" else "核心引擎未就绪",
+                    text = "核心引擎未就绪",
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 13.sp,
                     color = tone
