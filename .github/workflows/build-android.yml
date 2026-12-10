@@ -1,11 +1,15 @@
-name: Build RelayHub Android APK
+name: Build & Release RelayHub Android APK
 
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -38,8 +42,30 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace
 
+      - name: Prepare Release APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/RelayHub-Android-v1.0.0.apk
+          ls -lh dist/
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RelayHub-Android-Debug-APK
-          path: app/build/outputs/apk/debug/*.apk
+          name: RelayHub-Android-APK
+          path: dist/RelayHub-Android-v1.0.0.apk
+
+      - name: Publish GitHub Release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: "联枢 RelayHub Android v1.0.0"
+          body: |
+            ## 联枢 · RelayHub for Android（纯原生版）
+
+            - **100% Android 原生前端**：Kotlin + Jetpack Compose + Material 3，无 WebView / 无 Web 前端
+            - **底部导航栏**：完整承载原侧边栏 6 大模块（仪表盘 / 账号列表 / 模型广场 / 调用记录 / 用量画像 / 设置）
+            - **设置顶部导航栏**：6 项设置细则（网络与验证 / 自动化与同步 / 模型与画像 / 域名规则 / 数据与备份 / 同步记录）
+            - **内嵌纯 Go REST 核心**：支持本机直跑（arm64-v8a / x86_64）与远程服务双模式
+          files: dist/RelayHub-Android-v1.0.0.apk
+          make_latest: true
