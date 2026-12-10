@@ -8,13 +8,13 @@ LIBS_DIR="$ROOT_DIR/app/libs"
 mkdir -p "$LIBS_DIR"
 cd "$GO_DIR"
 
-# Ensure gomobile & gobind are installed
+# Install gomobile & gobind
 go install golang.org/x/mobile/cmd/gomobile@latest
 go install golang.org/x/mobile/cmd/gobind@latest
 export PATH="$(go env GOPATH)/bin:$PATH"
 
-# Ensure golang.org/x/mobile/bind is present in go.mod for gomobile bind
-go get golang.org/x/mobile/bind@latest
+# Register gobind as a Go 1.24+ tool directive so go mod tidy keeps golang.org/x/mobile
+go get -tool golang.org/x/mobile/cmd/gobind@latest
 go mod tidy
 
 echo "==> Building relayhub-core.aar (in-process JNI, arm64 + amd64)"
