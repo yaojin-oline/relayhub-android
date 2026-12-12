@@ -7,13 +7,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"relayhub/internal/adapters"
@@ -21,12 +24,19 @@ import (
 	"relayhub/internal/netx"
 	"relayhub/internal/service"
 	"relayhub/internal/store"
+	"relayhub/internal/telemetry"
 )
 
 type Server struct {
-	mgr     *service.Manager
-	dataDir string
-	handler http.Handler
+	mgr       *service.Manager
+	dataDir   string
+	handler   http.Handler
+	telemetry *telemetry.Reporter
+	version   string
+
+	updateMu   sync.Mutex
+	updateAt   time.Time
+	updateBody []byte
 }
 
 type envelope struct {
@@ -44,6 +54,18 @@ func New(mgr *service.Manager, dataDir string) *Server {
 }
 
 func (s *Server) Handler() http.Handler { return s.handler }
+
+func (s *Server) SetTelemetry(r *telemetry.Reporter) { s.telemetry = r }
+
+// SetVersion 由 main 注入构建期版本号（go build -ldflags "-X main.Version=x.y.z"）。
+func (s *Server) SetVersion(v string) { s.version = v }
+
+func (s *Server) metaVersion() string {
+	if s.version == "" {
+		return "dev"
+	}
+	return s.version
+}
 
 func (s *Server) withCommon(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -77,6 +99,7 @@ func (s *Server) withCommon(next http.Handler) http.Handler {
 func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/health", s.handleHealth)
 	mux.HandleFunc("GET /api/meta", s.handleMeta)
+	mux.HandleFunc("GET /api/update/latest", s.handleUpdateLatest)
 	mux.HandleFunc("GET /api/tools/cfsolve", StatusHandler)
 	mux.HandleFunc("POST /api/tools/cfsolve/download", DownloadHandler)
 
@@ -106,6 +129,9 @@ func (s *Server) routes(mux *http.ServeMux) {
 
 	s.notificationRoutes(mux)
 	mux.HandleFunc("GET /api/settings", s.handleGetSettings)
+	mux.HandleFunc("GET /api/telemetry/status", s.handleTelemetryStatus)
+	mux.HandleFunc("POST /api/telemetry/toggle", s.handleTelemetryToggle)
+	mux.HandleFunc("POST /api/telemetry/reset-id", s.handleTelemetryReset)
 	mux.HandleFunc("PUT /api/settings", s.handleSaveSettings)
 	mux.HandleFunc("GET /api/proxy/nodes", s.handleProxyNodes)
 	mux.HandleFunc("POST /api/proxy/refresh", s.handleProxyRefresh)
@@ -114,28 +140,125 @@ func (s *Server) routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/sync-runs", s.handleSyncRuns)
 	mux.HandleFunc("GET /api/export", s.handleExport)
 
+	staticFS, err := fs.Sub(web.FS, "static")
+	if err != nil {
+		log.Fatal(err)
+	}
+	mux.Handle("/static/", http.StripPrefix("/static/", newAssetCache(staticFS)))
+
+	if plazaFS, err := fs.Sub(web.FS, "plaza-dist"); err == nil {
+		plazaAssets := newAssetCache(plazaFS)
+		mux.Handle("/plaza/", http.StripPrefix("/plaza/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clean := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+			if clean != "" && clean != "." {
+				if info, statErr := fs.Stat(plazaFS, clean); statErr == nil && !info.IsDir() {
+					plazaAssets.ServeHTTP(w, r)
+					return
+				}
+			}
+			index, readErr := fs.ReadFile(plazaFS, "index.html")
+			if readErr != nil {
+				http.Error(w, "plaza UI not built", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
+			_, _ = w.Write(index)
+		})))
+	}
+
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, http.StatusNotFound, "接口不存在（Android 原生版仅提供 REST API）")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			writeError(w, http.StatusNotFound, "接口不存在")
+			return
+		}
+		index, err := fs.ReadFile(staticFS, "index.html")
+		if err != nil {
+			http.Error(w, "web UI not built", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		_, _ = w.Write(index)
 	})
 }
 
+func cacheControl(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache")
+		next.ServeHTTP(w, r)
+	})
+}
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"status": "ok", "time": store.NowISO()})
 }
 
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
-	counts, _ := s.mgr.Store().DebugCounts()
+	counts, err := s.mgr.Store().DebugCounts(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeOK(w, map[string]any{
-		"version":   "1.0.0",
+		"version":   s.metaVersion(),
 		"data_dir":  s.dataDir,
 		"db_counts": counts,
 		"settings":  s.publicSettings(),
 	})
 }
 
+// handleUpdateLatest 代理 GitHub Release API：国内直连 api.github.com 会被污染或限流，这里带 5 分钟缓存。
+// 返回体与 GitHub 同构（tag_name / name / html_url / body / published_at），前端无需改动。
+func (s *Server) handleUpdateLatest(w http.ResponseWriter, r *http.Request) {
+	s.updateMu.Lock()
+	defer s.updateMu.Unlock()
+	if len(s.updateBody) > 0 && time.Since(s.updateAt) < 5*time.Minute {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		_, _ = w.Write(s.updateBody)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/yaojin-oline/relayhub/releases/latest", nil)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "RelayHub/"+s.metaVersion())
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "无法连接 GitHub："+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		writeError(w, http.StatusBadGateway, "GitHub 返回 "+resp.Status)
+		return
+	}
+	var out struct {
+		TagName     string `json:"tag_name"`
+		Name        string `json:"name"`
+		HTMLURL     string `json:"html_url"`
+		Body        string `json:"body"`
+		PublishedAt string `json:"published_at"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	body, _ := json.Marshal(out)
+	s.updateBody = body
+	s.updateAt = time.Now()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "public, max-age=300")
+	_, _ = w.Write(body)
+}
+
 func (s *Server) handleListSites(w http.ResponseWriter, r *http.Request) {
-	views, err := s.mgr.ListSiteViews()
+	views, err := s.mgr.ListSiteViews(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -152,7 +275,7 @@ func (s *Server) handleGetSite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	view, err := s.mgr.GetSiteView(id)
+	view, err := s.mgr.GetSiteView(r.Context(), id)
 	if err != nil || view == nil {
 		writeError(w, http.StatusNotFound, "站点不存在")
 		return
@@ -242,7 +365,7 @@ func (s *Server) handleDeleteSite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := s.mgr.DeleteSite(id); err != nil {
+	if err := s.mgr.DeleteSite(r.Context(), id); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -261,7 +384,11 @@ func (s *Server) handleLoginSite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	view, _ := s.mgr.GetSiteView(id)
+	view, err := s.mgr.GetSiteView(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeOK(w, view)
 }
 
@@ -323,7 +450,7 @@ func (s *Server) handleSyncAll(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCheckinAll(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Minute)
 	defer cancel()
-	sites, err := s.mgr.Store().ListSites()
+	sites, err := s.mgr.Store().ListSites(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -373,7 +500,7 @@ func (s *Server) handlePasswordChange(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	days := intQuery(r, "days", 14)
 	top := intQuery(r, "top", 10)
-	data, err := s.mgr.Dashboard(days, top)
+	data, err := s.mgr.Dashboard(r.Context(), days, top)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -387,7 +514,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	sortBy := r.URL.Query().Get("sort")
 	siteID, _ := strconv.ParseInt(r.URL.Query().Get("site_id"), 10, 64)
 	priced := r.URL.Query().Get("priced") == "1"
-	data, err := s.mgr.ModelPlaza(q, tag, siteID, sortBy, priced)
+	data, err := s.mgr.ModelPlaza(r.Context(), q, tag, siteID, sortBy, priced)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -396,7 +523,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePlazaPricing(w http.ResponseWriter, r *http.Request) {
-	data, err := s.mgr.PlazaPricing()
+	data, err := s.mgr.PlazaPricing(r.Context())
 	if err != nil {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusInternalServerError)
@@ -458,7 +585,7 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 	if filter.Size < 1 || filter.Size > 200 {
 		filter.Size = 50
 	}
-	rows, total, err := s.mgr.Logs(filter)
+	rows, total, err := s.mgr.Logs(r.Context(), filter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -477,7 +604,7 @@ func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogModels(w http.ResponseWriter, r *http.Request) {
-	models, err := s.mgr.Store().DistinctLogModels()
+	models, err := s.mgr.Store().DistinctLogModels(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -489,7 +616,7 @@ func (s *Server) handleLogModels(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAnalysis(w http.ResponseWriter, r *http.Request) {
-	data, err := s.mgr.Analysis()
+	data, err := s.mgr.Analysis(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -509,6 +636,46 @@ func (s *Server) publicSettings() model.Settings {
 	live.ProxySubContent = ""
 	live.ProxyPool = nil
 	return live
+}
+
+func (s *Server) handleTelemetryStatus(w http.ResponseWriter, r *http.Request) {
+	if s.telemetry == nil {
+		writeError(w, http.StatusServiceUnavailable, "telemetry unavailable")
+		return
+	}
+	writeOK(w, s.telemetry.Status())
+}
+func (s *Server) handleTelemetryToggle(w http.ResponseWriter, r *http.Request) {
+	if s.telemetry == nil {
+		writeError(w, http.StatusServiceUnavailable, "telemetry unavailable")
+		return
+	}
+	var in struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := decodeBody(r, &in); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	settings := s.mgr.Settings()
+	settings.TelemetryEnabled = in.Enabled
+	if err := s.mgr.SaveSettings(r.Context(), settings); err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	s.telemetry.SetEnabled(in.Enabled)
+	writeOK(w, s.telemetry.Status())
+}
+func (s *Server) handleTelemetryReset(w http.ResponseWriter, r *http.Request) {
+	if s.telemetry == nil {
+		writeError(w, http.StatusServiceUnavailable, "telemetry unavailable")
+		return
+	}
+	if err := s.telemetry.ResetID(); err != nil {
+		writeError(w, 500, err.Error())
+		return
+	}
+	writeOK(w, s.telemetry.Status())
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
@@ -567,7 +734,7 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		settings.CaptchaTimeout = 120
 	}
 	if settings.ProfileThreshold <= 0 {
-		settings.ProfileThreshold = 1.5
+		settings.ProfileThreshold = model.DefaultProfileThreshold
 	}
 	if settings.ProfileMinSamples <= 0 {
 		settings.ProfileMinSamples = 3
@@ -594,9 +761,12 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	} else if settings.MaxPagesPerSync > 100 {
 		settings.MaxPagesPerSync = 100
 	}
-	if err := s.mgr.SaveSettingsWithSecret(settings, strings.TrimSpace(input.CaptchaAPIKey), input.ClearCaptchaAPIKey); err != nil {
+	if err := s.mgr.SaveSettingsWithSecret(r.Context(), settings, strings.TrimSpace(input.CaptchaAPIKey), input.ClearCaptchaAPIKey); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if s.telemetry != nil {
+		s.telemetry.SetEndpoint(settings.TelemetryEndpoint)
 	}
 	// A new or changed subscription is fetched right away so the per-site proxy
 	// switch has nodes to point at without an extra manual refresh.
@@ -645,7 +815,8 @@ func (s *Server) handleProxyRefresh(w http.ResponseWriter, r *http.Request) {
 	usable, unsupported, err := s.mgr.RefreshProxyPool(ctx)
 	resp := map[string]any{"usable": usable, "unsupported": unsupported}
 	if err != nil {
-		resp["error"] = err.Error()
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
 	}
 	writeOK(w, resp)
 }
@@ -686,17 +857,11 @@ func (s *Server) handleSaveRules(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	var parsed map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(req.JSON), &parsed); err != nil {
-		writeError(w, http.StatusBadRequest, "JSON 格式错误: "+err.Error())
+	if _, err := adapters.ParseRules([]byte(req.JSON)); err != nil {
+		writeError(w, http.StatusBadRequest, "规则无效: "+err.Error())
 		return
 	}
-	path := filepath.Join(s.dataDir, "domain_rules.json")
-	if err := os.WriteFile(path, []byte(req.JSON), 0o644); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := s.mgr.ReloadRules(); err != nil {
+	if err := s.mgr.SaveRules([]byte(req.JSON)); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -704,7 +869,7 @@ func (s *Server) handleSaveRules(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSyncRuns(w http.ResponseWriter, r *http.Request) {
-	runs, err := s.mgr.Store().ListSyncRuns(intQuery(r, "limit", 50))
+	runs, err := s.mgr.Store().ListSyncRuns(r.Context(), intQuery(r, "limit", 50))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -716,14 +881,26 @@ func (s *Server) handleSyncRuns(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleExport(w http.ResponseWriter, r *http.Request) {
-	sites, err := s.mgr.Store().BackupSites()
+	sites, err := s.mgr.Store().BackupSites(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	daily, _ := s.mgr.Store().AllDailyTotals()
-	models, _ := s.mgr.Store().ListModels()
-	rulesRaw, _ := os.ReadFile(filepath.Join(s.dataDir, "domain_rules.json"))
+	daily, err := s.mgr.Store().AllDailyTotals(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	models, err := s.mgr.Store().ListModels(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	rulesRaw, err := os.ReadFile(filepath.Join(s.dataDir, "domain_rules.json"))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeOK(w, map[string]any{
 		"exported_at": store.NowISO(),
 		"sites":       sites,

@@ -52,26 +52,29 @@ jobs:
       - name: Prepare Release APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/app-release.apk dist/RelayHub-Android-v1.1.0-release.apk
+          cp app/build/outputs/apk/release/app-release.apk dist/RelayHub-Android-v1.2.0-release.apk
           ls -lh dist/
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: RelayHub-Android-Release-APK
-          path: dist/RelayHub-Android-v1.1.0-release.apk
+          path: dist/RelayHub-Android-v1.2.0-release.apk
 
       - name: Publish GitHub Release
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.1.0
-          name: "联枢 RelayHub Android v1.1.0（直连 JNI + 极速 Release 版）"
+          tag_name: v1.2.0
+          name: "联枢 RelayHub Android v1.2.0（同步主仓库 v1.1.0 核心）"
           body: |
-            ## v1.1.0 性能与架构升级
+            ## v1.2.0 核心同步升级（对齐主仓库 v1.1.0）
+
+            - **同步主仓库 v1.1.0 Go 核心**：引入全新存储层接口与 SQLite WAL/索引维护、嵌入式迁移、后端审计错误处理与生命周期修复、增强版通知与规则校验
+            - **保持直连 JNI + R8 极速体验**：进程内 gomobile JNI 零端口延迟调用
 
             - **进程内直连 Go 后端（gomobile JNI）**：彻底移除本地 HTTP 服务进程与端口监听，Kotlin 直接调用 Go 内存函数，响应延迟从几十毫秒降至 <1ms，无后台常驻通知
             - **R8 Release 正式优化编译**：启用 R8 字节码优化与资源压缩，Jetpack Compose 渲染与滑动帧率提升 5–10 倍
             - **页面瞬切 + 零延迟检索**：底部 6 项导航采用 Stale-While-Revalidate 瞬切缓存；模型广场改为本地内存瞬时搜索/排序 + 分页渲染；站点头像直接走 JNI 内存 LRU 缓存
-          files: dist/RelayHub-Android-v1.1.0-release.apk
+          files: dist/RelayHub-Android-v1.2.0-release.apk
           make_latest: true

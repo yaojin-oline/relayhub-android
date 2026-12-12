@@ -22,9 +22,9 @@ type modelSquareScheduler struct {
 	interval  func() time.Duration
 	jitter    func() time.Duration
 	timeout   time.Duration
-	listSites func() ([]model.Site, error)
+	listSites func(context.Context) ([]model.Site, error)
 	refresh   func(context.Context, int64) (*SyncResult, error)
-	setKV     func(string, string) error
+	setKV     func(context.Context, string, string) error
 	failures  map[int64]modelSquareFailure
 }
 
@@ -92,7 +92,7 @@ func (s *modelSquareScheduler) loop(ctx context.Context, ticks <-chan time.Time,
 
 func (s *modelSquareScheduler) refreshRound(ctx context.Context) {
 	started := s.now()
-	sites, err := s.listSites()
+	sites, err := s.listSites(ctx)
 	if err != nil {
 		log.Printf("[scheduler] model-square: list sites: %v", err)
 		return
@@ -180,7 +180,7 @@ dispatch:
 				delete(s.failures, id)
 			}
 		}
-		if err := s.setKV("last_model_square_at", s.now().Format(time.RFC3339)); err != nil {
+		if err := s.setKV(ctx, "last_model_square_at", s.now().Format(time.RFC3339)); err != nil {
 			log.Printf("[scheduler] model-square: save completion time: %v", err)
 		}
 	}

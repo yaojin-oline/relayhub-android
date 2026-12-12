@@ -129,11 +129,11 @@ func (m *Manager) PlazaPerfSummary(ctx context.Context, hours int, recentModels 
 		hours = 24 * 30
 	}
 
-	sites, err := m.store.ListSites()
+	sites, err := m.store.ListSites(ctx)
 	if err != nil {
 		return nil, err
 	}
-	modelRows, _ := m.store.ListModels()
+	modelRows, _ := m.store.ListModels(ctx)
 	re := m.tagRegex()
 
 	// Canonicalize requested model names and map site -> baseKey -> []rawModelName.
@@ -182,7 +182,7 @@ func (m *Manager) PlazaPerfSummary(ctx context.Context, hours int, recentModels 
 
 	// Collect local usage_records stats (30d + 24h) for latency/TPS fallback and weighting.
 	since30d := time.Now().AddDate(0, 0, -30).Unix()
-	perfRows, _ := m.store.ModelPerfStats(since30d)
+	perfRows, _ := m.store.ModelPerfStats(ctx, since30d)
 	type siteModelKey struct {
 		siteID   int64
 		modelKey string
@@ -544,7 +544,7 @@ func (m *Manager) fetchSitePerfSummaryCached(
 	if m.perfCache.bySite == nil {
 		m.perfCache.bySite = map[string]*sitePerfEntry{}
 	}
-	cached := m.perfCache.bySite[cKey]
+	cached := cloneSitePerfEntry(m.perfCache.bySite[cKey])
 	if cached != nil {
 		if now.Before(cached.unsupportedUntil) || now.Before(cached.retryAfter) {
 			clone := cloneSitePerfEntry(cached)
@@ -759,11 +759,11 @@ func (m *Manager) PlazaPerfDetail(ctx context.Context, modelName string, hours i
 	}
 	reqKey := strings.ToLower(reqBase)
 
-	sites, err := m.store.ListSites()
+	sites, err := m.store.ListSites(ctx)
 	if err != nil {
 		return nil, err
 	}
-	modelRows, _ := m.store.ListModels()
+	modelRows, _ := m.store.ListModels(ctx)
 
 	activeSites := map[int64]model.Site{}
 	for _, s := range sites {
@@ -927,7 +927,7 @@ func (m *Manager) PlazaPerfDetail(ctx context.Context, modelName string, hours i
 
 	// Fallback / supplement from local usage_records for sites without upstream detail.
 	sinceTS := time.Now().Add(-time.Duration(hours) * time.Hour).Unix()
-	hourlyRows, _ := m.store.ModelUsageHourlyStats(sinceTS)
+	hourlyRows, _ := m.store.ModelUsageHourlyStats(ctx, sinceTS)
 	type siteHourAgg struct {
 		latSum, latN   int64
 		ttftSum, ttftN int64

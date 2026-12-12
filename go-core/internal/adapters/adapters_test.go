@@ -42,3 +42,24 @@ func TestHelpers(t *testing.T) {
 		t.Fatalf("asString number: %q", got)
 	}
 }
+
+func TestParseRulesRejectsInvalidFieldsBeforeMatching(t *testing.T) {
+	for _, raw := range []string{
+		`null`, `[]`, ``, `{"example.com":null}`, `{"example.com":[]}`,
+		`{"example.com":{"enabled":"true"}}`, `{"example.com":{"quota_per_unit":"500000"}}`,
+		`{"example.com":{"headers":{"X-Test":1}}}`, `{"example.com":{"login_path":true}}`,
+		`{"example.com":{"login_extra":[]}}`, `{"example.com":{"enabled":null}}`,
+		`{"example.com":{"enabeld":true}}`,
+	} {
+		if _, err := ParseRules([]byte(raw)); err == nil {
+			t.Errorf("invalid rule accepted: %s", raw)
+		}
+	}
+	if _, err := ParseRules([]byte(DefaultRulesJSON())); err != nil {
+		t.Fatalf("default rules invalid: %v", err)
+	}
+	book, err := ParseRules([]byte(`{"_comment":"metadata", "example.com":{"enabled":true,"headers":{"X-Test":"value"},"login_extra":{"flag":true}}}`))
+	if err != nil || book.Match("sub.example.com").Headers["X-Test"] != "value" {
+		t.Fatalf("valid rules rejected: %v", err)
+	}
+}

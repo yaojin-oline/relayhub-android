@@ -1,6 +1,7 @@
 package secure
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -13,7 +14,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 type Keyring struct {
@@ -44,54 +44,65 @@ func LoadKeyring(path string) (*Keyring, error) {
 	return &Keyring{key: key[:32]}, nil
 }
 
+// Encrypt and Decrypt retain the existing string API for settings and adapters.
+// Credential persistence uses the byte API; both use the same v1 wire format.
 func (k *Keyring) Encrypt(plain string) (string, error) {
-	if plain == "" {
-		return "", nil
+	b, err := k.EncryptBytes([]byte(plain))
+	return string(b), err
+}
+func (k *Keyring) Decrypt(ciphertext string) (string, error) {
+	b, err := k.DecryptBytes([]byte(ciphertext))
+	return string(b), err
+}
+
+func (k *Keyring) EncryptBytes(plain []byte) ([]byte, error) {
+	if len(plain) == 0 {
+		return []byte{}, nil
 	}
 	block, err := aes.NewCipher(k.key)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	nonce := make([]byte, gcm.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
-		return "", err
+		return nil, err
 	}
-	sealed := gcm.Seal(nil, nonce, []byte(plain), nil)
+	sealed := gcm.Seal(nil, nonce, plain, nil)
 	raw := append(nonce, sealed...)
-	return "v1:" + base64.RawStdEncoding.EncodeToString(raw), nil
+	return []byte("v1:" + base64.RawStdEncoding.EncodeToString(raw)), nil
 }
 
-func (k *Keyring) Decrypt(ciphertext string) (string, error) {
-	if ciphertext == "" {
-		return "", nil
+func (k *Keyring) DecryptBytes(ciphertext []byte) ([]byte, error) {
+	if len(ciphertext) == 0 {
+		return []byte{}, nil
 	}
-	if !strings.HasPrefix(ciphertext, "v1:") {
-		return "", errors.New("unsupported ciphertext")
+	if !bytes.HasPrefix(ciphertext, []byte("v1:")) {
+		return nil, errors.New("unsupported ciphertext")
 	}
-	raw, err := base64.RawStdEncoding.DecodeString(strings.TrimPrefix(ciphertext, "v1:"))
+	raw, err := base64.RawStdEncoding.DecodeString(string(bytes.TrimPrefix(ciphertext, []byte("v1:"))))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	block, err := aes.NewCipher(k.key)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	gcm, err := cipher.NewGCM(block)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if len(raw) < gcm.NonceSize() {
-		return "", errors.New("ciphertext too short")
+		return nil, errors.New("ciphertext too short")
 	}
 	plain, err := gcm.Open(nil, raw[:gcm.NonceSize()], raw[gcm.NonceSize():], nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return string(plain), nil
+	return plain, nil
 }
 
 func ParseRSAPublicKey(pemText string) (*rsa.PublicKey, error) {

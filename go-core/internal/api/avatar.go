@@ -22,7 +22,7 @@ func (s *Server) handleAvatar(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	site, err := s.mgr.Store().GetSite(id)
+	site, err := s.mgr.Store().GetSite(r.Context(), id)
 	if err != nil || site == nil || site.Avatar == "" {
 		http.NotFound(w, r)
 		return

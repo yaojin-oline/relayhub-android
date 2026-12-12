@@ -19,11 +19,11 @@ func testModelSquareScheduler() *modelSquareScheduler {
 	return &modelSquareScheduler{
 		now: time.Now, interval: func() time.Duration { return 10 * time.Second },
 		jitter: func() time.Duration { return 0 }, timeout: time.Second,
-		listSites: func() ([]model.Site, error) { return []model.Site{{ID: 1}, {ID: 2}}, nil },
+		listSites: func(context.Context) ([]model.Site, error) { return []model.Site{{ID: 1}, {ID: 2}}, nil },
 		refresh: func(_ context.Context, id int64) (*SyncResult, error) {
 			return &SyncResult{SiteID: id, OK: true}, nil
 		},
-		setKV: func(string, string) error { return nil }, failures: make(map[int64]modelSquareFailure),
+		setKV: func(context.Context, string, string) error { return nil }, failures: make(map[int64]modelSquareFailure),
 	}
 }
 
@@ -117,7 +117,7 @@ func TestModelSquareTickerRunsEachInterval(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		var completions int
-		s.setKV = func(string, string) error { completions++; return nil }
+		s.setKV = func(context.Context, string, string) error { completions++; return nil }
 		go s.run(ctx, nil)
 		synctest.Wait()
 		for want := 1; want <= 3; want++ {
@@ -137,7 +137,7 @@ func TestModelSquareConcurrencyJitterAndFailureIsolation(t *testing.T) {
 		s := testModelSquareScheduler()
 		s.timeout = time.Minute
 		s.jitter = func() time.Duration { return 200 * time.Millisecond }
-		s.listSites = func() ([]model.Site, error) {
+		s.listSites = func(context.Context) ([]model.Site, error) {
 			sites := make([]model.Site, 10)
 			for i := range sites {
 				sites[i] = model.Site{ID: int64(i + 1)}
@@ -165,7 +165,7 @@ func TestModelSquareConcurrencyJitterAndFailureIsolation(t *testing.T) {
 			return &SyncResult{OK: true}, nil
 		}
 		var completion string
-		s.setKV = func(key, value string) error {
+		s.setKV = func(_ context.Context, key, value string) error {
 			if key != "last_model_square_at" {
 				t.Errorf("unexpected KV key=%s", key)
 			}
@@ -210,7 +210,7 @@ func TestModelSquareBackoffAndRecovery(t *testing.T) {
 	s := testModelSquareScheduler()
 	now := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return now }
-	s.listSites = func() ([]model.Site, error) { return []model.Site{{ID: 1}}, nil }
+	s.listSites = func(context.Context) ([]model.Site, error) { return []model.Site{{ID: 1}}, nil }
 	calls := 0
 	healthy := false
 	s.refresh = func(context.Context, int64) (*SyncResult, error) {
@@ -272,14 +272,14 @@ func TestModelSquareUsesOnlyPublicPathAndPreservesAccountState(t *testing.T) {
 	defer m.Close()
 	site := &model.Site{BaseURL: upstream.URL, Adapter: "newapi", Status: "active", LastLogTS: 123,
 		CheckinEnabled: true, CheckedInToday: true, LastCheckinDay: "2026-12-09", LastSyncAt: "original"}
-	if _, err := m.store.CreateSite(site); err != nil {
+	if _, err := m.store.CreateSite(context.Background(), site); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.store.UpdateSite(site); err != nil {
+	if err := m.store.UpdateSite(context.Background(), site); err != nil {
 		t.Fatal(err)
 	}
 	// CreateSite initializes these fields itself; establish the state being protected.
-	baseline, err := m.store.GetSite(site.ID)
+	baseline, err := m.store.GetSite(context.Background(), site.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,20 +294,20 @@ func TestModelSquareUsesOnlyPublicPathAndPreservesAccountState(t *testing.T) {
 	}
 	s.jitter = func() time.Duration { return 0 }
 	s.refreshRound(context.Background())
-	saved, err := m.store.GetSite(site.ID)
+	saved, err := m.store.GetSite(context.Background(), site.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if saved.Status != "active" || saved.LastLogTS != baseline.LastLogTS || !saved.CheckedInToday || !saved.CheckinEnabled || saved.LastCheckinDay != baseline.LastCheckinDay || saved.LastSyncAt != baseline.LastSyncAt {
 		t.Fatalf("account state changed: %+v", saved)
 	}
-	models, err := m.store.ListModels()
+	models, err := m.store.ListModels(context.Background())
 	if err != nil || len(models) != 1 {
 		t.Fatalf("public models not saved: %+v %v", models, err)
 	}
 	fail.Store(true)
 	s.refreshRound(context.Background())
-	saved, err = m.store.GetSite(site.ID)
+	saved, err = m.store.GetSite(context.Background(), site.ID)
 	if err != nil || !strings.Contains(saved.LastError, "pricing unavailable") || s.failures[site.ID].consecutive != 1 {
 		t.Fatalf("warning not recorded as failure: site=%+v failures=%+v err=%v", saved, s.failures, err)
 	}
@@ -319,12 +319,12 @@ func TestModelSquareUsesOnlyPublicPathAndPreservesAccountState(t *testing.T) {
 	if requests.Load() != before || s.failures[site.ID].consecutive != 1 {
 		t.Fatal("busy site was fetched or counted as a failure")
 	}
-	if value, ok := m.store.GetKV("last_model_square_at"); !ok || value == "" {
+	if value, ok := m.store.GetKV(context.Background(), "last_model_square_at"); !ok || value == "" {
 		t.Fatal("missing completion KV")
 	}
 	fail.Store(false)
 	s.refreshRound(context.Background())
-	saved, err = m.store.GetSite(site.ID)
+	saved, err = m.store.GetSite(context.Background(), site.ID)
 	if err != nil || saved.LastError != "" || len(s.failures) != 0 {
 		t.Fatalf("recovery failed: site=%+v err=%v", saved, err)
 	}

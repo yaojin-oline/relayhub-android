@@ -1,11 +1,14 @@
 package api
 
+import "context"
+
 import (
 	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	_ "relayhub/internal/store/sqlite"
 	"strconv"
 	"testing"
 	"time"
@@ -92,16 +95,16 @@ func newMockUpstream(t *testing.T) *httptest.Server {
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
 	dir := t.TempDir()
-	st, err := store.Open(filepath.Join(dir, "test.db"))
+	st, err := store.Open(context.Background(), store.Options{Path: filepath.Join(dir, "test.db")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = st.Close() })
+	t.Cleanup(func() { _ = st.Close(context.Background()) })
 	kr, err := secure.LoadKeyring(filepath.Join(dir, "secret.key"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	mgr, err := service.NewManager(st, kr, dir)
+	mgr, err := service.NewManager(context.Background(), st, kr, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +130,7 @@ func TestModelSquareIntervalSettingsRoundTrip(t *testing.T) {
 		if read["model_square_interval_minutes"] != float64(tc.want) || read["sync_interval_minutes"] != float64(17) {
 			t.Fatalf("input=%d settings=%+v", tc.input, read)
 		}
-		persisted, err := srv.mgr.Store().GetSettings()
+		persisted, err := srv.mgr.Store().GetSettings(context.Background())
 		if err != nil || persisted.ModelSquareIntervalMinutes != tc.want {
 			t.Fatalf("settings not persisted: %+v %v", persisted, err)
 		}

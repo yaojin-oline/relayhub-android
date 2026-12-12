@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	_ "relayhub/internal/store/sqlite"
 	"strings"
 	"testing"
 	"time"
@@ -26,46 +27,46 @@ func TestBuildNotificationMailNoNetwork(t *testing.T) {
 	}
 }
 func TestNotificationReserveDedupLimitAndUnbound(t *testing.T) {
-	st, err := store.Open(t.TempDir() + "/n.db")
+	st, err := store.Open(context.Background(), store.Options{Path: t.TempDir() + "/n.db"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	defer st.Close(context.Background())
 	cfg := model.DefaultSettings()
 	cfg.NotifyDailyLimit = 1
 	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.Local)
 	ev := model.Notification{UserID: 1, Event: model.ProfileEvent{Day: "2026-12-09", Level: "warning", Category: "spike"}}
-	reason, err := st.ReserveNotification(ev, cfg, now)
+	reason, err := st.ReserveNotification(context.Background(), ev, cfg, now)
 	if err != nil || reason != "unbound" {
 		t.Fatalf("want unbound, got %q %v", reason, err)
 	}
-	if _, err = st.ReserveNotification(ev, cfg, now); err != nil {
+	if _, err = st.ReserveNotification(context.Background(), ev, cfg, now); err != nil {
 		t.Fatal(err)
 	}
 }
 func TestNotificationBindingCode(t *testing.T) {
-	st, err := store.Open(t.TempDir() + "/b.db")
+	st, err := store.Open(context.Background(), store.Options{Path: t.TempDir() + "/b.db"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	defer st.Close(context.Background())
 	now := time.Now()
-	if err = st.CreateNotifyChallenge("x", 1, "qq", "open", "CODE", now); err != nil {
+	if err = st.CreateNotifyChallenge(context.Background(), "x", 1, "qq", "open", "CODE", now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = st.VerifyNotifyCode("qq", "", "bad", "open", "", "open", 1, now); err == nil {
+	if _, err = st.VerifyNotifyCode(context.Background(), "qq", "", "bad", "open", "", "open", 1, now); err == nil {
 		t.Fatal("wrong code accepted")
 	}
-	if _, err = st.VerifyNotifyCode("qq", "", "CODE", "open", "", "open", 1, now); err != nil {
+	if _, err = st.VerifyNotifyCode(context.Background(), "qq", "", "CODE", "open", "", "open", 1, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = st.VerifyNotifyCode("qq", "", "CODE", "open", "", "open", 1, now); err != nil {
+	if _, err = st.VerifyNotifyCode(context.Background(), "qq", "", "CODE", "open", "", "open", 1, now); err != nil {
 		t.Fatal("idempotency failed")
 	}
-	if err = st.CreateNotifyChallenge("expired", 1, "qq", "open2", "OLD", now.Add(-11*time.Minute)); err != nil {
+	if err = st.CreateNotifyChallenge(context.Background(), "expired", 1, "qq", "open2", "OLD", now.Add(-11*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = st.VerifyNotifyCode("qq", "", "OLD", "open2", "", "open2", 1, now); err == nil {
+	if _, err = st.VerifyNotifyCode(context.Background(), "qq", "", "OLD", "open2", "", "open2", 1, now); err == nil {
 		t.Fatal("expired code accepted")
 	}
 }

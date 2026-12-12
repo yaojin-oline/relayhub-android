@@ -1,5 +1,7 @@
 package service
 
+import "context"
+
 import (
 	"crypto/md5"
 	"encoding/json"
@@ -143,7 +145,7 @@ func AvatarURL(id int64, raw string) string {
 	return fmt.Sprintf("/api/avatar/%d?v=%x", id, sum[:4])
 }
 
-func (m *Manager) Dashboard(days int, topN int) (*Dashboard, error) {
+func (m *Manager) Dashboard(ctx context.Context, days int, topN int) (*Dashboard, error) {
 	if days <= 0 {
 		days = 14
 	}
@@ -161,11 +163,11 @@ func (m *Manager) Dashboard(days int, topN int) (*Dashboard, error) {
 	endDay := now.Format("2006-01-02")
 	weekStart := now.AddDate(0, 0, -6).Format("2006-01-02")
 
-	sites, err := m.store.ListSites()
+	sites, err := m.store.ListSites(ctx)
 	if err != nil {
 		return nil, err
 	}
-	latest, err := m.store.LatestSnapshots()
+	latest, err := m.store.LatestSnapshots(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +175,7 @@ func (m *Manager) Dashboard(days int, topN int) (*Dashboard, error) {
 		SiteCount: len(sites),
 		UpdatedAt: store.NowISO(),
 	}
-	siteWeekRows, err := m.store.DailyBySite(weekStart, endDay)
+	siteWeekRows, err := m.store.DailyBySite(ctx, weekStart, endDay)
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +219,7 @@ func (m *Manager) Dashboard(days int, topN int) (*Dashboard, error) {
 		day := now.AddDate(0, 0, -(days - 1 - i)).Format("2006-01-02")
 		d.Days = append(d.Days, day)
 	}
-	siteDaily, err := m.store.DailyBySite(startDay, endDay)
+	siteDaily, err := m.store.DailyBySite(ctx, startDay, endDay)
 	if err != nil {
 		return nil, err
 	}
@@ -250,8 +252,8 @@ func (m *Manager) Dashboard(days int, topN int) (*Dashboard, error) {
 		return sumFloats(d.Series[i].Data) > sumFloats(d.Series[j].Data)
 	})
 
-	d.TopModels, _ = m.store.TopModels(weekStart, endDay, topN)
-	siteUsage, _ := m.store.TopSites(weekStart, endDay, len(sites))
+	d.TopModels, _ = m.store.TopModels(ctx, weekStart, endDay, topN)
+	siteUsage, _ := m.store.TopSites(ctx, weekStart, endDay, len(sites))
 	usageBySite := map[int64]model.SiteUsage{}
 	for _, usage := range siteUsage {
 		usageBySite[usage.SiteID] = usage
@@ -292,7 +294,7 @@ func (m *Manager) Dashboard(days int, topN int) (*Dashboard, error) {
 		topSites = topSites[:5]
 	}
 	d.TopSites = topSites
-	profile, _, _, err := m.computeProfile()
+	profile, _, _, err := m.computeProfile(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -312,15 +314,15 @@ func round2(v float64) float64 {
 	return math.Round(v*100) / 100
 }
 
-func (m *Manager) computeProfile() (model.ProfileState, []ProfileDay, []model.DailyTotal, error) {
-	all, err := m.store.AllDailyTotals()
+func (m *Manager) computeProfile(ctx context.Context) (model.ProfileState, []ProfileDay, []model.DailyTotal, error) {
+	all, err := m.store.AllDailyTotals(ctx)
 	if err != nil {
 		return model.ProfileState{}, nil, nil, err
 	}
 	settings := m.Settings()
 	threshold := settings.ProfileThreshold
 	if threshold <= 0 {
-		threshold = 2.0
+		threshold = model.DefaultProfileThreshold
 	}
 	warningThreshold := settings.ProfileWarningThreshold
 	if warningThreshold <= 0 || warningThreshold >= threshold {
@@ -648,8 +650,8 @@ func estimateMissing(costByDay map[string]float64, days []string, weekend bool) 
 	return sum / float64(count)
 }
 
-func (m *Manager) Analysis() (*Analysis, error) {
-	profile, days, _, err := m.computeProfile()
+func (m *Manager) Analysis(ctx context.Context) (*Analysis, error) {
+	profile, days, _, err := m.computeProfile(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -667,14 +669,26 @@ func (m *Manager) Analysis() (*Analysis, error) {
 	if len(days) > 60 {
 		a.Daily = days[len(days)-60:]
 	}
-	a.TopModels, _ = m.store.TopModels(monthStart, endDay, 10)
-	siteUsage, _ := m.store.TopSites(monthStart, endDay, 5)
-	sites, _ := m.store.ListSites()
+	a.TopModels, err = m.store.TopModels(ctx, monthStart, endDay, 10)
+	if err != nil {
+		return nil, fmt.Errorf("模型排行查询失败: %w", err)
+	}
+	siteUsage, err := m.store.TopSites(ctx, monthStart, endDay, 5)
+	if err != nil {
+		return nil, fmt.Errorf("站点排行查询失败: %w", err)
+	}
+	sites, err := m.store.ListSites(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("站点列表查询失败: %w", err)
+	}
 	siteByID := map[int64]model.Site{}
 	for _, site := range sites {
 		siteByID[site.ID] = site
 	}
-	latest, _ := m.store.LatestSnapshots()
+	latest, err := m.store.LatestSnapshots(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("站点快照查询失败: %w", err)
+	}
 	for _, usage := range siteUsage {
 		site, ok := siteByID[usage.SiteID]
 		if !ok {
@@ -698,8 +712,8 @@ func (m *Manager) Analysis() (*Analysis, error) {
 	return a, nil
 }
 
-func (m *Manager) ModelPlaza(query, tag string, siteID int64, sortBy string, onlyPriced bool) (*ModelPlaza, error) {
-	rows, err := m.store.ListModels()
+func (m *Manager) ModelPlaza(ctx context.Context, query, tag string, siteID int64, sortBy string, onlyPriced bool) (*ModelPlaza, error) {
+	rows, err := m.store.ListModels(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1151,8 +1165,8 @@ type PlazaPricing struct {
 // PlazaPricing aggregates every site offer into the same payload shape used by
 // New API's /api/pricing endpoint, so the upstream model square frontend can be
 // reused without rewriting its components.
-func (m *Manager) PlazaPricing() (*PlazaPricing, error) {
-	rows, err := m.store.ListModels()
+func (m *Manager) PlazaPricing(ctx context.Context) (*PlazaPricing, error) {
+	rows, err := m.store.ListModels(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1171,7 +1185,7 @@ func (m *Manager) PlazaPricing() (*PlazaPricing, error) {
 	// 统计每个模型在每个站点的请求数（用于权重计算）
 	modelSiteRequestsMap := map[string]map[int64]int64{}
 
-	if perfRows, perfErr := m.store.ModelPerfStats(since30d); perfErr == nil {
+	if perfRows, perfErr := m.store.ModelPerfStats(ctx, since30d); perfErr == nil {
 		for _, pr := range perfRows {
 			baseName, _ := applyTag(re, pr.Model)
 			if baseName == "" {
@@ -1833,6 +1847,6 @@ func round4(v float64) float64 {
 	return math.Round(v*10000) / 10000
 }
 
-func (m *Manager) Logs(filter model.LogFilter) ([]model.LogEntry, int, error) {
-	return m.store.Logs(filter)
+func (m *Manager) Logs(ctx context.Context, filter model.LogFilter) ([]model.LogEntry, int, error) {
+	return m.store.Logs(ctx, filter)
 }

@@ -19,6 +19,7 @@ import (
 	"relayhub/internal/secure"
 	"relayhub/internal/service"
 	"relayhub/internal/store"
+	_ "relayhub/internal/store/sqlite"
 )
 
 func main() {
@@ -43,7 +44,7 @@ func main() {
 		defer logFile.Close()
 	}
 
-	st, err := store.Open(filepath.Join(absData, "relayhub.db"))
+	st, err := store.Open(context.Background(), store.Options{Path: filepath.Join(absData, "relayhub.db")})
 	if err != nil {
 		log.Fatalf("打开数据库失败: %v", err)
 	}
@@ -58,12 +59,12 @@ func main() {
 		_ = os.WriteFile(rulesPath, []byte(adapters.DefaultRulesJSON()), 0o644)
 	}
 
-	mgr, err := service.NewManager(st, keyring, absData)
+	mgr, err := service.NewManager(context.Background(), st, keyring, absData)
 	if err != nil {
 		log.Fatalf("初始化服务失败: %v", err)
 	}
 	defer mgr.Close()
-	mgr.MigratePlaintextTokens()
+	mgr.MigratePlaintextTokens(context.Background())
 
 	listener, actualAddr, err := listenWithFallback(*addr)
 	if err != nil {

@@ -33,14 +33,14 @@ func (s *Server) handleNotifyVerify(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "请求格式错误")
 		return
 	}
-	if err := s.mgr.VerifyNotifyEmail(in.ID, in.Code); err != nil {
+	if err := s.mgr.VerifyNotifyEmail(r.Context(), in.ID, in.Code); err != nil {
 		writeError(w, 400, err.Error())
 		return
 	}
 	writeOK(w, map[string]any{"verified": true})
 }
 func (s *Server) handleNotifyBindings(w http.ResponseWriter, r *http.Request) {
-	b, err := s.mgr.Store().NotifyBindings(service.NotifyOwnerID)
+	b, err := s.mgr.Store().NotifyBindings(r.Context(), service.NotifyOwnerID)
 	if err != nil {
 		writeError(w, 500, "读取绑定失败")
 		return
@@ -48,7 +48,7 @@ func (s *Server) handleNotifyBindings(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, b)
 }
 func (s *Server) handleNotifyUnbind(w http.ResponseWriter, r *http.Request) {
-	if err := s.mgr.Store().UnbindNotify(service.NotifyOwnerID, r.PathValue("channel"), time.Now()); err != nil {
+	if err := s.mgr.Store().UnbindNotify(r.Context(), service.NotifyOwnerID, r.PathValue("channel"), time.Now()); err != nil {
 		writeError(w, 500, "解绑失败")
 		return
 	}

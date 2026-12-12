@@ -81,7 +81,7 @@ type NewAPI struct {
 
 func NewNewAPI(client *netx.Client, site *model.Site, settings model.Settings, rule Rule) *NewAPI {
 	a := &NewAPI{Base: Base{Client: client, Site: site, Settings: settings, Rule: rule}}
-	a.QuotaPerUnit = 500000
+	a.QuotaPerUnit = model.DefaultQuotaPerUnit
 	if rule.QuotaPerUnit > 0 {
 		a.QuotaPerUnit = rule.QuotaPerUnit
 	} else if site.QuotaPerUnit > 0 {
@@ -287,7 +287,7 @@ func (a *NewAPI) overviewFromUser(user map[string]any) *Overview {
 		Raw:          user,
 	}
 	if a.QuotaPerUnit <= 0 {
-		a.QuotaPerUnit = 500000
+		a.QuotaPerUnit = model.DefaultQuotaPerUnit
 	}
 	ov.Balance = ov.Quota / a.QuotaPerUnit
 	if a.Status != nil {
@@ -809,7 +809,7 @@ func (a *NewAPI) FetchModels(ctx context.Context) ([]PriceEntry, error) {
 		multiplier = a.Rule.PriceMultiplier
 	}
 	if a.QuotaPerUnit <= 0 {
-		a.QuotaPerUnit = 500000
+		a.QuotaPerUnit = model.DefaultQuotaPerUnit
 	}
 	var out []PriceEntry
 	for _, item := range items {

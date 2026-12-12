@@ -18,13 +18,14 @@ import (
 	"relayhub/internal/secure"
 	"relayhub/internal/service"
 	"relayhub/internal/store"
+	_ "relayhub/internal/store/sqlite"
 )
 
 // Engine runs the RelayHub Go backend directly in-process inside Android via JNI (gomobile).
 // Zero HTTP server, zero TCP loopback socket, zero child process overhead.
 type Engine struct {
 	mu      sync.RWMutex
-	st      *store.Store
+	st      store.Store
 	mgr     *service.Manager
 	dataDir string
 	cancel  context.CancelFunc
@@ -39,7 +40,7 @@ func NewEngine(dataDir string) (*Engine, error) {
 		return nil, err
 	}
 
-	st, err := store.Open(filepath.Join(absData, "relayhub.db"))
+	st, err := store.Open(context.Background(), store.Options{Path: filepath.Join(absData, "relayhub.db")})
 	if err != nil {
 		return nil, err
 	}
@@ -55,12 +56,12 @@ func NewEngine(dataDir string) (*Engine, error) {
 		_ = os.WriteFile(rulesPath, []byte(adapters.DefaultRulesJSON()), 0o644)
 	}
 
-	mgr, err := service.NewManager(st, keyring, absData)
+	mgr, err := service.NewManager(context.Background(), st, keyring, absData)
 	if err != nil {
 		_ = st.Close()
 		return nil, err
 	}
-	mgr.MigratePlaintextTokens()
+	mgr.MigratePlaintextTokens(context.Background())
 
 	ctx, cancel := context.WithCancel(context.Background())
 	mgr.StartScheduler(ctx)
@@ -111,9 +112,9 @@ func (e *Engine) publicSettings() model.Settings {
 }
 
 func (e *Engine) Meta() (string, error) {
-	counts, _ := e.mgr.Store().DebugCounts()
+	counts, _ := e.mgr.Store().DebugCounts(context.Background())
 	return mustJSON(map[string]any{
-		"version":   "1.0.0-native-jni",
+		"version":   "1.2.0-native-jni",
 		"data_dir":  e.dataDir,
 		"db_counts": counts,
 		"settings":  e.publicSettings(),
@@ -127,7 +128,7 @@ func (e *Engine) Dashboard(days int, top int) (string, error) {
 	if top <= 0 {
 		top = 10
 	}
-	data, err := e.mgr.Dashboard(days, top)
+	data, err := e.mgr.Dashboard(context.Background(), days, top)
 	if err != nil {
 		return "", err
 	}
@@ -135,7 +136,7 @@ func (e *Engine) Dashboard(days int, top int) (string, error) {
 }
 
 func (e *Engine) ListSites() (string, error) {
-	views, err := e.mgr.ListSiteViews()
+	views, err := e.mgr.ListSiteViews(context.Background())
 	if err != nil {
 		return "", err
 	}
@@ -208,7 +209,7 @@ func (e *Engine) UpdateSite(id int64, inputJSON string) (string, error) {
 }
 
 func (e *Engine) DeleteSite(id int64) error {
-	return e.mgr.DeleteSite(id)
+	return e.mgr.DeleteSite(context.Background(), id)
 }
 
 func (e *Engine) LoginSite(id int64) (string, error) {
@@ -217,7 +218,7 @@ func (e *Engine) LoginSite(id int64) (string, error) {
 	if err := e.mgr.LoginAndPrime(ctx, id); err != nil {
 		return "", err
 	}
-	view, _ := e.mgr.GetSiteView(id)
+	view, _ := e.mgr.GetSiteView(context.Background(), id)
 	return mustJSON(view)
 }
 
@@ -261,7 +262,7 @@ func (e *Engine) SyncAll() (string, error) {
 func (e *Engine) CheckinAll() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	sites, err := e.mgr.Store().ListSites()
+	sites, err := e.mgr.Store().ListSites(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -306,7 +307,7 @@ func (e *Engine) PasswordChange(reqJSON string) (string, error) {
 }
 
 func (e *Engine) Models(q string, tag string, siteID int64, sortBy string, priced bool) (string, error) {
-	data, err := e.mgr.ModelPlaza(q, tag, siteID, sortBy, priced)
+	data, err := e.mgr.ModelPlaza(context.Background(), q, tag, siteID, sortBy, priced)
 	if err != nil {
 		return "", err
 	}
@@ -320,7 +321,7 @@ func (e *Engine) Logs(siteID int64, modelName string, from string, to string, pa
 	if size < 1 || size > 200 {
 		size = 30
 	}
-	rows, total, err := e.mgr.Logs(model.LogFilter{
+	rows, total, err := e.mgr.Logs(context.Background(), model.LogFilter{
 		SiteID: siteID,
 		Model:  modelName,
 		From:   from,
@@ -343,7 +344,7 @@ func (e *Engine) Logs(siteID int64, modelName string, from string, to string, pa
 }
 
 func (e *Engine) LogModels() (string, error) {
-	models, err := e.mgr.Store().DistinctLogModels()
+	models, err := e.mgr.Store().DistinctLogModels(context.Background())
 	if err != nil {
 		return "", err
 	}
@@ -354,7 +355,7 @@ func (e *Engine) LogModels() (string, error) {
 }
 
 func (e *Engine) Analysis() (string, error) {
-	data, err := e.mgr.Analysis()
+	data, err := e.mgr.Analysis(context.Background())
 	if err != nil {
 		return "", err
 	}
@@ -392,7 +393,7 @@ func (e *Engine) SaveSettings(settingsJSON string) (string, error) {
 			return "", errors.New("模型标签正则无效: " + err.Error())
 		}
 	}
-	if err := e.mgr.SaveSettingsWithSecret(settings, strings.TrimSpace(input.CaptchaAPIKey), input.ClearCaptchaAPIKey); err != nil {
+	if err := e.mgr.SaveSettingsWithSecret(context.Background(), settings, strings.TrimSpace(input.CaptchaAPIKey), input.ClearCaptchaAPIKey); err != nil {
 		return "", err
 	}
 	return mustJSON(e.publicSettings())
@@ -424,22 +425,14 @@ func (e *Engine) GetRules() (string, error) {
 }
 
 func (e *Engine) SaveRules(rulesJSON string) error {
-	var parsed map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(rulesJSON), &parsed); err != nil {
-		return errors.New("JSON 格式错误: " + err.Error())
-	}
-	p := filepath.Join(e.dataDir, "domain_rules.json")
-	if err := os.WriteFile(p, []byte(rulesJSON), 0o644); err != nil {
-		return err
-	}
-	return e.mgr.ReloadRules()
+	return e.mgr.SaveRules([]byte(rulesJSON))
 }
 
 func (e *Engine) SyncRuns(limit int) (string, error) {
 	if limit <= 0 {
 		limit = 30
 	}
-	runs, err := e.mgr.Store().ListSyncRuns(limit)
+	runs, err := e.mgr.Store().ListSyncRuns(context.Background(), limit)
 	if err != nil {
 		return "", err
 	}
@@ -450,7 +443,7 @@ func (e *Engine) SyncRuns(limit int) (string, error) {
 }
 
 func (e *Engine) NotifyBindings() (string, error) {
-	b, err := e.mgr.Store().NotifyBindings(service.NotifyOwnerID)
+	b, err := e.mgr.Store().NotifyBindings(context.Background(), service.NotifyOwnerID)
 	if err != nil {
 		return "", err
 	}
@@ -461,12 +454,12 @@ func (e *Engine) NotifyBindings() (string, error) {
 }
 
 func (e *Engine) ExportData() (string, error) {
-	sites, err := e.mgr.Store().BackupSites()
+	sites, err := e.mgr.Store().BackupSites(context.Background())
 	if err != nil {
 		return "", err
 	}
-	daily, _ := e.mgr.Store().AllDailyTotals()
-	models, _ := e.mgr.Store().ListModels()
+	daily, _ := e.mgr.Store().AllDailyTotals(context.Background())
+	models, _ := e.mgr.Store().ListModels(context.Background())
 	rulesRaw, _ := os.ReadFile(filepath.Join(e.dataDir, "domain_rules.json"))
 	return mustJSON(map[string]any{
 		"exported_at": store.NowISO(),
@@ -480,7 +473,7 @@ func (e *Engine) ExportData() (string, error) {
 
 // GetAvatarBytes returns decoded raw image bytes for a site avatar directly over JNI.
 func (e *Engine) GetAvatarBytes(siteID int64) ([]byte, error) {
-	site, err := e.mgr.Store().GetSite(siteID)
+	site, err := e.mgr.Store().GetSite(context.Background(), siteID)
 	if err != nil || site == nil || site.Avatar == "" {
 		return nil, nil
 	}

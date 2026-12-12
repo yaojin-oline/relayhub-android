@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	_ "relayhub/internal/store/sqlite"
 	"testing"
 	"time"
 
@@ -64,16 +65,16 @@ func TestPlazaPerfSummary_UpstreamAndUsageFallback(t *testing.T) {
 	defer up2.Close()
 
 	dir := t.TempDir()
-	st, err := store.Open(dir + "/test.db")
+	st, err := store.Open(context.Background(), store.Options{Path: dir + "/test.db"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	defer st.Close(context.Background())
 	kr, err := secure.LoadKeyring(dir + "/secret.key")
 	if err != nil {
 		t.Fatal(err)
 	}
-	mgr, err := NewManager(st, kr, dir)
+	mgr, err := NewManager(context.Background(), st, kr, dir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,16 +82,16 @@ func TestPlazaPerfSummary_UpstreamAndUsageFallback(t *testing.T) {
 
 	s1 := &model.Site{Name: "主站", BaseURL: up1.URL, Domain: "site1.local", Adapter: "newapi", Account: "a", CurrencyRate: 1, QuotaPerUnit: 500000, Status: "active"}
 	s2 := &model.Site{Name: "备用站", BaseURL: up2.URL, Domain: "site2.local", Adapter: "newapi", Account: "b", CurrencyRate: 1, QuotaPerUnit: 500000, Status: "active"}
-	if _, err := st.CreateSite(s1); err != nil {
+	if _, err := st.CreateSite(context.Background(), s1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.CreateSite(s2); err != nil {
+	if _, err := st.CreateSite(context.Background(), s2); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ReplaceModels(s1.ID, []model.ModelPrice{{SiteID: s1.ID, ModelName: "[OpenAI]gpt-image-2.6", PerCallPrice: 0.0035, QuotaType: 1}}); err != nil {
+	if err := st.ReplaceModels(context.Background(), s1.ID, []model.ModelPrice{{SiteID: s1.ID, ModelName: "[OpenAI]gpt-image-2.6", PerCallPrice: 0.0035, QuotaType: 1}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ReplaceModels(s2.ID, []model.ModelPrice{{SiteID: s2.ID, ModelName: "claude-sonnet-4", InputPrice: 3, OutputPrice: 15, QuotaType: 0}}); err != nil {
+	if err := st.ReplaceModels(context.Background(), s2.ID, []model.ModelPrice{{SiteID: s2.ID, ModelName: "claude-sonnet-4", InputPrice: 3, OutputPrice: 15, QuotaType: 0}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -100,7 +101,7 @@ func TestPlazaPerfSummary_UpstreamAndUsageFallback(t *testing.T) {
 		"completion_tokens": 450,
 		"other":             `{"frt":1000}`,
 	})
-	if _, err := st.InsertUsage(s2.ID, []model.UsageRecord{{
+	if _, err := st.InsertUsage(context.Background(), s2.ID, []model.UsageRecord{{
 		SiteID: s2.ID, ExtID: "u-1", TS: now - 1800, Day: time.Unix(now-1800, 0).Format("2006-01-02"),
 		Model: "claude-sonnet-4", CompletionTokens: 450, RawJSON: string(raw2),
 	}}); err != nil {
@@ -149,7 +150,7 @@ func TestPlazaPerfSummary_UpstreamAndUsageFallback(t *testing.T) {
 	}
 
 	// Verify PlazaPricing also includes usage-derived latency/tps
-	pricing, err := mgr.PlazaPricing()
+	pricing, err := mgr.PlazaPricing(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

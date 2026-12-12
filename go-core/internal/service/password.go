@@ -54,7 +54,7 @@ func (m *Manager) ChangePasswords(ctx context.Context, ids []int64, dryRun bool)
 		go func(i int, id int64) {
 			defer wg.Done()
 			result := PasswordChangeResult{SiteID: id, DryRun: dryRun}
-			site, err := m.store.GetSite(id)
+			site, err := m.store.GetSite(ctx, id)
 			if err != nil || site == nil {
 				result.Message = "站点不存在"
 				results[i] = result
@@ -132,7 +132,7 @@ func (m *Manager) changeOnePassword(ctx context.Context, site *model.Site, oldPa
 		// Verify by logging in with the new password before reporting failure.
 		if fresh, _, verifyErr := m.loginWithPassword(ctx, site, newPassword); verifyErr == nil {
 			fresh.Close()
-			if saveErr := m.saveNewPassword(site, newPassword); saveErr != nil {
+			if saveErr := m.saveNewPassword(ctx, site, newPassword); saveErr != nil {
 				return true, "密码已修改，但写入本地库失败，请立即保存新密码: " + saveErr.Error()
 			}
 			_, msg := m.reauthenticateAfterPasswordChange(ctx, site, newPassword)
@@ -140,7 +140,7 @@ func (m *Manager) changeOnePassword(ctx context.Context, site *model.Site, oldPa
 		}
 		return false, cleanPasswordError(err)
 	}
-	if saveErr := m.saveNewPassword(site, newPassword); saveErr != nil {
+	if saveErr := m.saveNewPassword(ctx, site, newPassword); saveErr != nil {
 		return true, "密码已修改，但写入本地库失败，请立即保存新密码: " + saveErr.Error()
 	}
 	return m.reauthenticateAfterPasswordChange(ctx, site, newPassword)
@@ -148,11 +148,11 @@ func (m *Manager) changeOnePassword(ctx context.Context, site *model.Site, oldPa
 
 // dropStoredSession wipes the locally cached credentials so nothing can keep
 // using a session that was issued before the password change.
-func (m *Manager) dropStoredSession(site *model.Site) {
-	site.SessionEnc = ""
-	site.AccessToken = ""
+func (m *Manager) dropStoredSession(ctx context.Context, site *model.Site) {
+	site.SessionEnc = nil
+	site.AccessToken = nil
 	site.TokenType = ""
-	_ = m.store.SaveSession(site.ID, "", "")
+	_ = m.store.SaveSession(ctx, site.ID, nil, "")
 }
 
 // reauthenticateAfterPasswordChange forces a clean re-login after a password
@@ -165,11 +165,11 @@ func (m *Manager) dropStoredSession(site *model.Site) {
 // matches. Dropping the session first guarantees the next login starts from
 // zero and proves the new password actually works.
 func (m *Manager) reauthenticateAfterPasswordChange(ctx context.Context, site *model.Site, newPassword string) (bool, string) {
-	m.dropStoredSession(site)
+	m.dropStoredSession(ctx, site)
 	fresh, _, err := m.loginWithPassword(ctx, site, newPassword)
 	if err != nil {
 		msg := "密码已修改并保存，旧登录已作废，但新密码重新登录失败，请手动重新登录: " + err.Error()
-		_ = m.store.UpdateSiteSyncState(site.ID, "error", msg,
+		_ = m.store.UpdateSiteSyncState(ctx, site.ID, "error", msg,
 			site.CheckinEnabled, site.CheckedInToday, site.LastCheckinDay)
 		site.Status = "error"
 		site.LastError = msg
@@ -179,12 +179,12 @@ func (m *Manager) reauthenticateAfterPasswordChange(ctx context.Context, site *m
 	return true, "密码已修改，旧登录已失效，已用新密码重新登录"
 }
 
-func (m *Manager) saveNewPassword(site *model.Site, newPassword string) error {
-	enc, err := m.keyring.Encrypt(newPassword)
+func (m *Manager) saveNewPassword(ctx context.Context, site *model.Site, newPassword string) error {
+	enc, err := m.keyring.EncryptBytes([]byte(newPassword))
 	if err != nil {
 		return err
 	}
-	if err := m.store.UpdateSitePassword(site.ID, enc); err != nil {
+	if err := m.store.UpdateSitePassword(ctx, site.ID, enc); err != nil {
 		return err
 	}
 	site.PasswordEnc = enc

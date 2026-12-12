@@ -24,6 +24,7 @@ import (
 
 	"relayhub/internal/browserauto"
 	"relayhub/internal/model"
+	"relayhub/internal/secure"
 )
 
 const defaultUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -113,19 +114,8 @@ func (r *Response) JSON() (any, error) {
 	return v, nil
 }
 
-type CookieState struct {
-	Name     string `json:"name"`
-	Value    string `json:"value"`
-	Domain   string `json:"domain"`
-	Path     string `json:"path"`
-	Secure   bool   `json:"secure"`
-	HTTPOnly bool   `json:"http_only"`
-}
-
-type SessionState struct {
-	Cookies     []CookieState `json:"cookies"`
-	AccessToken string        `json:"access_token"`
-}
+type CookieState = secure.CookieState
+type SessionState = secure.SessionState
 
 type Client struct {
 	http     tlsclient.HttpClient

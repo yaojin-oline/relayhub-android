@@ -70,7 +70,7 @@ func TestFailedOperationsRecordActualError(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected missing site error")
 			}
-			runs, queryErr := m.store.ListSyncRuns(1)
+			runs, queryErr := m.store.ListSyncRuns(context.Background(), 1)
 			if queryErr != nil {
 				t.Fatal(queryErr)
 			}
@@ -84,7 +84,7 @@ func TestFailedOperationsRecordActualError(t *testing.T) {
 func TestSiteMutationRespectsActiveSync(t *testing.T) {
 	m := newTestManager(t)
 	site := &model.Site{BaseURL: "https://example.com", Account: "alice", Remark: "original", Status: "active", CurrencyRate: 1, QuotaPerUnit: 500000}
-	if _, err := m.store.CreateSite(site); err != nil {
+	if _, err := m.store.CreateSite(context.Background(), site); err != nil {
 		t.Fatal(err)
 	}
 	lock := m.siteLock(site.ID)
@@ -93,10 +93,10 @@ func TestSiteMutationRespectsActiveSync(t *testing.T) {
 	if _, err := m.UpdateSite(context.Background(), site.ID, SiteInput{Remark: "overwritten"}); err == nil {
 		t.Fatal("update accepted during sync")
 	}
-	if err := m.DeleteSite(site.ID); err == nil {
+	if err := m.DeleteSite(context.Background(), site.ID); err == nil {
 		t.Fatal("delete accepted during sync")
 	}
-	saved, err := m.store.GetSite(site.ID)
+	saved, err := m.store.GetSite(context.Background(), site.ID)
 	if err != nil || saved == nil || saved.Remark != "original" {
 		t.Fatalf("site mutated during sync: %+v, %v", saved, err)
 	}
@@ -106,10 +106,10 @@ func TestReloadSettingsPreservesSecretAndSettingsAreIndependent(t *testing.T) {
 	m := newTestManager(t)
 	settings := m.Settings()
 	settings.Proxy = "http://127.0.0.1:7890"
-	if err := m.SaveSettingsWithSecret(settings, "secret-captcha-key", false); err != nil {
+	if err := m.SaveSettingsWithSecret(context.Background(), settings, "secret-captcha-key", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.ReloadSettings(); err != nil {
+	if err := m.ReloadSettings(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	loaded := m.Settings()
@@ -120,7 +120,7 @@ func TestReloadSettingsPreservesSecretAndSettingsAreIndependent(t *testing.T) {
 	if m.Settings().ProxyPool[0] != settings.Proxy {
 		t.Fatal("returned settings alias live state")
 	}
-	persisted, err := m.store.GetSettings()
+	persisted, err := m.store.GetSettings(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestProxyRefreshMergesConcurrentSettingsAndPreservesCache(t *testing.T) {
 			defer srv.Close()
 			settings := m.Settings()
 			settings.ProxySubscription = srv.URL
-			if err := m.SaveSettings(settings); err != nil {
+			if err := m.SaveSettings(context.Background(), settings); err != nil {
 				t.Fatal(err)
 			}
 			done := make(chan error, 1)
@@ -159,7 +159,7 @@ func TestProxyRefreshMergesConcurrentSettingsAndPreservesCache(t *testing.T) {
 			if changeSubscription {
 				latest.ProxySubscription = "https://new.example/sub"
 			}
-			saveErr := m.SaveSettingsWithSecret(latest, "new-key", false)
+			saveErr := m.SaveSettingsWithSecret(context.Background(), latest, "new-key", false)
 			close(release)
 			if saveErr != nil {
 				t.Fatal(saveErr)
@@ -181,13 +181,13 @@ func TestProxyRefreshMergesConcurrentSettingsAndPreservesCache(t *testing.T) {
 			// The settings endpoint omits subscription contents in its response.
 			got.ProxySubContent = ""
 			got.ProxySubFetchedAt = ""
-			if err := m.SaveSettings(got); err != nil {
+			if err := m.SaveSettings(context.Background(), got); err != nil {
 				t.Fatal(err)
 			}
 			if m.Settings().ProxySubContent == "" || len(m.Settings().ProxyPool) != 1 {
 				t.Fatal("public settings save erased subscription cache")
 			}
-			if err := m.ReloadSettings(); err != nil {
+			if err := m.ReloadSettings(context.Background()); err != nil {
 				t.Fatal(err)
 			}
 			if m.Settings().RequestTimeout != 47 || m.Settings().CaptchaAPIKey != "new-key" {
@@ -201,7 +201,7 @@ func TestCancelledSyncAllDoesNotStartWork(t *testing.T) {
 	m := newTestManager(t)
 	for i := range 10 {
 		site := &model.Site{BaseURL: fmt.Sprintf("https://site%d.example", i), Account: "alice", Status: "active", CurrencyRate: 1, QuotaPerUnit: 500000}
-		if _, err := m.store.CreateSite(site); err != nil {
+		if _, err := m.store.CreateSite(context.Background(), site); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -216,7 +216,7 @@ func TestCancelledSyncAllDoesNotStartWork(t *testing.T) {
 			t.Fatalf("bad cancellation result: %+v", r)
 		}
 	}
-	runs, err := m.store.ListSyncRuns(50)
+	runs, err := m.store.ListSyncRuns(context.Background(), 50)
 	if err != nil || len(runs) != 0 {
 		t.Fatalf("cancelled sync started work: %+v %v", runs, err)
 	}
@@ -225,7 +225,7 @@ func TestCancelledSyncAllDoesNotStartWork(t *testing.T) {
 func TestSyncFailsWhenSnapshotCannotBePersisted(t *testing.T) {
 	m := newTestManager(t)
 	site := &model.Site{BaseURL: "https://snapshot.example", Domain: "snapshot.example", Account: "alice", Status: "active", CurrencyRate: 1, QuotaPerUnit: 500000}
-	if _, err := m.store.CreateSite(site); err != nil {
+	if _, err := m.store.CreateSite(context.Background(), site); err != nil {
 		t.Fatal(err)
 	}
 	m.hostGates = map[string]*hostGate{}
