@@ -1,6 +1,6 @@
 # 第三方组件与许可 / Third-Party Components & Licenses
 
-联枢（RelayHub）自身以 MIT 协议发布（见 `LICENSE`）。
+联枢（RelayHub）的原创部分采用 [MITNC-1.0](LICENSE)。第三方代码仍按各自的许可发布。
 下表列出本项目直接依赖或按许可要求需要署名的第三方项目。**每项的最终条款以其原仓库 `LICENSE` 为准**；若本表与上游不一致，以上游为准。
 
 ---

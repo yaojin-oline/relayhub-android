@@ -54,6 +54,6 @@ relayhub-android/
    ```
    生成的 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。
 
-## 开源协议
+## 许可协议
 
-沿用上游项目 **MIT License**，详见 [`LICENSE`](LICENSE) 与 [`THIRD-PARTY.md`](THIRD-PARTY.md)。
+本项目的原创部分采用 **MITNC-1.0（MIT + NO CLAUDE）**，详见 [`LICENSE`](LICENSE) 与 [`THIRD-PARTY.md`](THIRD-PARTY.md)。
